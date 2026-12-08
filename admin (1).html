@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>AI Rizzy admin</title>
+<style>body{font:15px/1.5 system-ui,sans-serif;background:#faf9f5;color:#1f1e1c;max-width:900px;margin:28px auto;padding:0 16px}
+h2{font-family:Georgia,serif;margin:0 0 4px}.sub{color:#6f6c64;margin:0 0 16px}
+input,button{font:inherit;padding:9px 13px;border-radius:10px;border:1px solid #e4e1d6;background:#fff}
+button{cursor:pointer;background:#1f1e1c;color:#fff;border:0}button.g{background:#fff;color:#1f1e1c;border:1px solid #e4e1d6}button.ok{background:#12805c}button.no{background:#b3412f}
+.stats{display:flex;gap:12px;margin:16px 0;flex-wrap:wrap}.stat{background:#fff;border:1px solid #e4e1d6;border-radius:12px;padding:12px 18px}.stat b{font-size:1.5rem;display:block}
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e4e1d6;border-radius:12px;overflow:hidden;margin-top:8px}th,td{text-align:left;padding:10px;border-bottom:1px solid #eeece3;vertical-align:middle}th{font-size:.8rem;color:#6f6c64}
+.pending{color:#a8650a;font-weight:700}.active{color:#12805c;font-weight:700}.rejected,.revoked{color:#b3412f;font-weight:700}
+pre{white-space:pre-wrap;background:#fff;border:1px solid #e4e1d6;padding:10px;border-radius:10px}.row{display:flex;gap:8px;flex-wrap:wrap}td button{padding:6px 10px;margin-right:4px}</style></head>
+<body><h2>AI Rizzy admin</h2><p class="sub">Approve payments only after you see the same UTR in your UPI app.</p>
+<div class="row"><input id="k" type="password" placeholder="Admin key" autocomplete="off"><button id="go">Load</button><button id="dg" class="g">Test models</button></div>
+<div id="msg" class="sub" role="status"></div><div class="stats" id="stats"></div><div id="t"></div><pre id="dgout" hidden></pre>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const H=()=>({'x-admin-key':$('#k').value,'Content-Type':'application/json'});
+async function load(){
+  $('#msg').textContent='Loading...';
+  let r,d;try{r=await fetch('/api/admin',{headers:H()});d=await r.json()}catch(e){$('#msg').textContent='Could not reach the server.';return}
+  if(!r.ok){$('#msg').textContent=d.message||'Error';$('#t').innerHTML='';$('#stats').innerHTML='';return}
+  $('#msg').textContent='';
+  $('#stats').innerHTML=`<div class="stat"><b>${+d.users||0}</b>registered users</div><div class="stat"><b>${+d.pending||0}</b>waiting for approval</div><div class="stat"><b>${d.rows.filter(x=>x.status==='active').length}</b>paid plans</div>`;
+  const order={pending:0,active:1,rejected:2,revoked:3};
+  const rows=d.rows.slice().sort((a,b)=>(order[a.status]-order[b.status])||(b.at-a.at));
+  $('#t').innerHTML=rows.length?'<table><tr><th>User</th><th>UTR</th><th>Submitted</th><th>Status</th><th>Action</th></tr>'+rows.map(x=>{
+    const b=x.status==='pending'?`<button class="ok" data-u="${esc(x.utr)}" data-a="accept">Accept</button><button class="no" data-u="${esc(x.utr)}" data-a="reject">Reject</button>`
+      :x.status==='active'?`<button class="no" data-u="${esc(x.utr)}" data-a="revoke">Revoke</button>`
+      :`<button class="g" data-u="${esc(x.utr)}" data-a="accept">Accept anyway</button>`;
+    return `<tr><td>${esc(x.email)}</td><td>${esc(x.utr)}</td><td>${esc(new Date(x.at).toLocaleString('en-IN'))}</td><td class="${esc(x.status)}">${esc(x.status)}</td><td>${b}</td></tr>`}).join('')+'</table>':'<p class="sub">No payments yet.</p>';
+  document.querySelectorAll('[data-u]').forEach(b=>b.onclick=async()=>{
+    if(b.dataset.a==='accept'&&!confirm('Accept this payment and start 30 days of Pro?'))return;
+    b.disabled=true;await fetch('/api/admin',{method:'POST',headers:H(),body:JSON.stringify({utr:b.dataset.u,action:b.dataset.a})});load()});
+}
+$('#go').onclick=load;
+$('#k').addEventListener('keydown',e=>{if(e.key==='Enter')load()});
+$('#dg').onclick=async()=>{
+  const o=$('#dgout');o.hidden=false;o.textContent='Testing... this can take up to a minute.';
+  try{const r=await fetch('/api/admin?diag=1',{headers:H()});const d=await r.json();
+  o.textContent=r.ok?d.results.map(x=>(x.ok?'OK   ':'FAIL ')+x.id+' '+(x.model||'')+(x.status?' ['+x.status+']':'')+': '+x.message).join('\n'):(d.message||'Error')}catch(e){o.textContent='Could not reach the server.'}
+};
+</script></body></html>

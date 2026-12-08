@@ -19,6 +19,7 @@ export function makeStore(base, token) {
       if (v == null) return null;
       return t === 'json' ? JSON.parse(v) : v;
     },
+    async del(k) { await cmd(['DEL', k]); },
     async put(k, v, o = {}) {
       const set = ['SET', k, String(v)];
       if (o.expirationTtl) set.push('EX', String(Math.ceil(o.expirationTtl)));
@@ -27,7 +28,7 @@ export function makeStore(base, token) {
       const res = await call('/pipeline', cmds);
       if (Array.isArray(res) && res.some(x => x.error)) throw new Error('store error');
     },
-    async list({ prefix = '', limit = 500 } = {}) {
+    async list({ prefix = '', limit = 500, keysOnly = false } = {}) {
       let cur = '0', names = [];
       do {
         const [next, ks] = await cmd(['SCAN', cur, 'MATCH', prefix + '*', 'COUNT', '500']);
@@ -35,6 +36,7 @@ export function makeStore(base, token) {
       } while (cur !== '0' && names.length < limit);
       names = names.slice(0, limit);
       if (!names.length) return { keys: [] };
+      if (keysOnly) return { keys: names.map(name => ({ name })) };
       const metas = await cmd(['MGET', ...names.map(k => 'm:' + k)]);
       return { keys: names.map((name, i) => ({ name, metadata: metas[i] ? JSON.parse(metas[i]) : undefined })) };
     },
