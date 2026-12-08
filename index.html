@@ -153,10 +153,9 @@ dialog ol{padding-left:1.2em;margin:10px 0;color:var(--text)}dialog li{margin-bo
   <p class="sub" id="upmsg"></p>
   <div id="paysec">
     <div class="price">₹10 <small>per month, 10 requests per hour (free is 5)</small></div>
-    <ol><li>Scan this QR code with any UPI app and pay ₹10 (or use the pay link below it).</li><li>Copy the 12 digit UTR number from the payment details.</li><li>Paste it below and tap Activate.</li></ol>
+    <ol><li>Scan this QR code with any UPI app and pay ₹10.</li><li>Copy the 12 digit UTR number from the payment details.</li><li>Paste it below and tap Activate.</li></ol>
     <img class="qr" src="upi-qr.png" alt="UPI QR code to pay 10 rupees" id="qrimg">
     <div class="noqr" id="noqr" hidden>The QR code has not been added yet.</div>
-    <p class="sub" style="text-align:center">UPI ID: <b>8693032908@fam</b><br><a style="color:var(--acc);font-weight:700" href="upi://pay?pa=8693032908@fam&amp;pn=AI%20Rizzy&amp;am=10&amp;cu=INR">On your phone? Tap here to pay ₹10</a></p>
     <div class="urow"><input type="text" id="utr" inputmode="numeric" maxlength="14" placeholder="12 digit UTR number" aria-label="UTR number"><button class="done" id="act">Activate</button></div>
     <div class="uerr" id="uerr" role="alert"></div>
     <p class="sub">Already paid on another device? Paste the same UTR to restore your plan.</p>
@@ -313,7 +312,7 @@ $('#q').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preven
   ME=r.d&&r.d.limit!=null?r.d:{message:(r.d&&r.d.message)||'Could not load. Please refresh the page.'};
   renderSide();renderMeter();render();
 })();
-setInterval(async()=>{if(busy||!ME||ME.limit==null)return;const r=await api('me');if(r.ok){ME=r.d;renderMeter();renderTabs()}},300000);
+setInterval(async()=>{if(busy||!ME||ME.limit==null)return;const r=await api('me');if(r.ok){ME=r.d;renderMeter();renderTabs()}},60000);
 </script>
 </body>
 </html>
