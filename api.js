@@ -2,9 +2,11 @@
 const HOUR = 36e5, DAY = 864e5;
 const PLAN = { free: 5, pro: 10, price: 10, days: 30 };
 const MODELS = {
-  gemini: { label: 'Gemma 4', key: 'GEMINI_API_KEY', env: 'GEMINI_MODEL', def: 'gemma-4-31b-it', fb: 'gemini-2.5-flash' },
-  meta: { label: 'Groq Llama', key: 'GROQ_API_KEY', env: 'GROQ_MODEL', def: 'llama-3.3-70b-versatile', fb: 'llama-3.1-8b-instant' },
+  gemini: { label: 'Gemini', key: 'GEMINI_API_KEY', env: 'GEMINI_MODEL', def: 'gemini-4-hydrogen', fb: 'gemini-3.5-flash-lite' },
+  meta: { label: 'Groq GPT-OSS', key: 'GROQ_API_KEY', env: 'GROQ_MODEL', def: 'openai/gpt-oss-120b', fb: 'openai/gpt-oss-20b' },
 };
+// Gemini slot can also be served by a free OpenRouter key (Gemma 4) if Google blocks the server location
+const has = (env, id) => !!(env[MODELS[id].key] || (id === 'gemini' && env.OPENROUTER_API_KEY));
 const J = (o, s = 200, h = {}) => new Response(JSON.stringify(o), { status: s, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...h } });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const clean = a => (Array.isArray(a) ? a : [])
@@ -16,13 +18,18 @@ async function raw(id, name, key, msgs) {
   if (id === 'gemini') {
     r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(name)}:generateContent`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({ contents: msgs.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })), generationConfig: { maxOutputTokens: 2048 } }),
+      body: JSON.stringify({ contents: msgs.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })), generationConfig: { maxOutputTokens: 4096, ...(name.startsWith('gemini-4') ? { thinkingConfig: { thinkingLevel: 'low' } } : {}) } }),
       signal: AbortSignal.timeout(28000),
+    });
+  } else if (id === 'or') {
+    r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+      body: JSON.stringify({ model: name, messages: msgs, max_tokens: 3000 }), signal: AbortSignal.timeout(28000),
     });
   } else {
     r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-      body: JSON.stringify({ model: name, messages: msgs, max_tokens: 1500 }), signal: AbortSignal.timeout(28000),
+      body: JSON.stringify({ model: name, messages: msgs, max_tokens: 3000, ...(name.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}) }), signal: AbortSignal.timeout(28000),
     });
   }
   try { j = await r.json(); } catch { j = {}; }
@@ -39,19 +46,25 @@ async function raw(id, name, key, msgs) {
 // Tries the main model, retries once if busy, then falls back to a backup model
 async function callModel(id, msgs, env) {
   const m = MODELS[id], key = env[m.key];
-  const names = [...new Set([env[m.env] || m.def, m.fb])];
-  let last;
-  for (const name of names) {
-    for (let a = 0; a < 2; a++) {
-      try { return await raw(id, name, key, msgs); }
-      catch (e) {
-        last = e; console.error(id, name, e.status, e.message);
-        if (e.status === 401) throw e;
-        const retry = !e.status || e.status === 429 || e.status >= 500;
-        if (retry && a === 0) { await sleep(800); continue; }
-        break;
+  let last = new Error('not configured');
+  if (key) {
+    const names = [...new Set([env[m.env] || m.def, m.fb])];
+    outer: for (const name of names) {
+      for (let a = 0; a < 2; a++) {
+        try { return await raw(id, name, key, msgs); }
+        catch (e) {
+          last = e; console.error(id, name, e.status, e.message);
+          if (e.status === 401) break outer;
+          const retry = !e.status || e.status === 429 || e.status >= 500;
+          if (retry && a === 0) { await sleep(800); continue; }
+          break;
+        }
       }
     }
+  }
+  if (id === 'gemini' && env.OPENROUTER_API_KEY) {
+    try { return await raw('or', env.OPENROUTER_MODEL || 'google/gemma-4-31b-it:free', env.OPENROUTER_API_KEY, msgs); }
+    catch (e) { last = e; console.error('openrouter', e.status, e.message); }
   }
   throw last;
 }
@@ -70,13 +83,32 @@ function pub(st, env) {
   return {
     plan: st.plan, exp: st.exp, limit: st.limit, used: Math.min(st.u.c, st.limit), remaining: left,
     resetMin: st.u.c > 0 ? Math.max(1, Math.ceil((st.u.s + HOUR - Date.now()) / 60000)) : 0,
-    price: PLAN.price, providers: Object.fromEntries(Object.keys(MODELS).map(k => [k, !!env[MODELS[k].key]])),
+    price: PLAN.price, providers: Object.fromEntries(Object.keys(MODELS).map(k => [k, has(env, k)])),
   };
 }
 const saveU = (env, dev, u) => env.RL.put('u:' + dev, JSON.stringify(u), { expirationTtl: 3700 });
 
+async function diag(env) {
+  const out = [];
+  for (const id of Object.keys(MODELS)) {
+    const m = MODELS[id], key = env[m.key];
+    if (!key) { out.push({ id, ok: false, message: 'No key found. Check the variable name ' + m.key + '.' }); continue; }
+    for (const name of new Set([env[m.env] || m.def, m.fb])) {
+      try { const t = await raw(id, name, key, [{ role: 'user', content: 'Say hi in 3 words.' }]); out.push({ id, model: name, ok: true, message: t.slice(0, 80) }); }
+      catch (e) { out.push({ id, model: name, ok: false, status: e.status || 'timeout', message: String(e.message).slice(0, 300) }); }
+    }
+  }
+  if (env.OPENROUTER_API_KEY) {
+    const name = env.OPENROUTER_MODEL || 'google/gemma-4-31b-it:free';
+    try { const t = await raw('or', name, env.OPENROUTER_API_KEY, [{ role: 'user', content: 'Say hi in 3 words.' }]); out.push({ id: 'openrouter backup', model: name, ok: true, message: t.slice(0, 80) }); }
+    catch (e) { out.push({ id: 'openrouter backup', model: name, ok: false, status: e.status || 'timeout', message: String(e.message).slice(0, 300) }); }
+  }
+  return out;
+}
+
 async function admin(request, env) {
   if (!env.ADMIN_KEY || request.headers.get('x-admin-key') !== env.ADMIN_KEY) return J({ message: 'Wrong admin key.' }, 401);
+  if (new URL(request.url).searchParams.has('diag')) return J({ results: await diag(env) });
   if (request.method === 'POST') {
     const b = await request.json().catch(() => ({}));
     const k = 'utr:' + String(b.utr || '');
@@ -131,7 +163,7 @@ export async function onRequest({ request, env, params }) {
       const q = String(b.q || '').trim().slice(0, 4000);
       if (!q) return J({ message: 'Please type a question first.' }, 400, h);
       const want = Array.isArray(b.models) ? b.models : Object.keys(MODELS);
-      const ids = Object.keys(MODELS).filter(id => want.includes(id) && env[MODELS[id].key]);
+      const ids = Object.keys(MODELS).filter(id => want.includes(id) && has(env, id));
       if (!ids.length) return J({ message: 'No AI model is available right now.' }, 503, h);
 
       const st = await status(env, dev);
